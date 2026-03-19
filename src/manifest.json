@@ -37,7 +37,7 @@
     "page": "setting/setting.html",
     "open_in_tab": true
   },
-  "permissions": ["activeTab", "tabs", "storage", "unlimitedStorage", "contextMenus"],
+  "permissions": ["activeTab", "tabs", "storage", "unlimitedStorage", "contextMenus", "bookmarks"],
   "default_locale": "en",
   "author": {
     "email": "eeee6688@hotmail.com"

@@ -139,6 +139,236 @@ function exportToFile(data, filename, filetype, convertDataCallback) {
 }
 
 const _storage = chrome.storage.local;
+const READ_LATER_BOOKMARK_FOLDER_NAME = "EasyReadSync";
+const READ_LATER_BOOKMARK_PARENT_ID = "2";
+const READ_LATER_BOOKMARK_META_SEPARATOR = " __EasyReadMeta__ ";
+
+function bookmarksGetTree() {
+  return chrome.bookmarks.getTree();
+}
+
+function bookmarksGetChildren(id) {
+  return chrome.bookmarks.getChildren(id);
+}
+
+function bookmarksCreate(bookmark) {
+  return chrome.bookmarks.create(bookmark);
+}
+
+function bookmarksUpdate(id, changes) {
+  return chrome.bookmarks.update(id, changes);
+}
+
+function bookmarksRemove(id) {
+  return chrome.bookmarks.remove(id);
+}
+
+function encodeReadLaterBookmarkTitle(item) {
+  const metadata = {
+    title: item.title || item.url || "",
+    createDateTime: item.createDateTime || Date.now(),
+    position: item.position || null
+  };
+  return `${metadata.title}${READ_LATER_BOOKMARK_META_SEPARATOR}${encodeURIComponent(JSON.stringify(metadata))}`;
+}
+
+function decodeReadLaterBookmarkTitle(title, fallbackTitle, dateAdded) {
+  const defaultValue = {
+    title: fallbackTitle || title || "",
+    createDateTime: dateAdded || Date.now(),
+    position: null
+  };
+
+  if (!title || typeof title !== "string") {
+    return defaultValue;
+  }
+
+  const separatorIndex = title.lastIndexOf(READ_LATER_BOOKMARK_META_SEPARATOR);
+  if (separatorIndex < 0) {
+    return {
+      ...defaultValue,
+      title
+    };
+  }
+
+  try {
+    const readableTitle = title.slice(0, separatorIndex) || fallbackTitle || "";
+    const encodedMeta = title.slice(separatorIndex + READ_LATER_BOOKMARK_META_SEPARATOR.length);
+    const metadata = JSON.parse(decodeURIComponent(encodedMeta));
+    return {
+      title: metadata.title || readableTitle || fallbackTitle || "",
+      createDateTime: metadata.createDateTime || dateAdded || Date.now(),
+      position: metadata.position || null
+    };
+  } catch (e) {
+    return {
+      ...defaultValue,
+      title: fallbackTitle || title
+    };
+  }
+}
+
+async function ensureReadLaterBookmarkFolder() {
+  const tree = await bookmarksGetTree();
+  const rootChildren = tree && tree[0] && tree[0].children ? tree[0].children : [];
+  const otherBookmarksFolder = rootChildren.find((node) => node.id === READ_LATER_BOOKMARK_PARENT_ID) || rootChildren[0];
+  const otherChildren = otherBookmarksFolder && otherBookmarksFolder.children
+    ? otherBookmarksFolder.children
+    : await bookmarksGetChildren(otherBookmarksFolder.id);
+  let folder = otherChildren.find((node) => !node.url && node.title === READ_LATER_BOOKMARK_FOLDER_NAME);
+  if (!folder) {
+    folder = await bookmarksCreate({
+      parentId: otherBookmarksFolder.id,
+      title: READ_LATER_BOOKMARK_FOLDER_NAME
+    });
+  }
+  return folder;
+}
+
+function bookmarkNodeToReadLaterItem(node) {
+  const metadata = decodeReadLaterBookmarkTitle(node.title, node.title, node.dateAdded);
+  return {
+    bookmarkId: node.id,
+    key: getKey(node.url),
+    url: node.url,
+    title: metadata.title || node.title,
+    createDateTime: metadata.createDateTime || node.dateAdded || Date.now(),
+    position: metadata.position || null,
+    status: READ_STATUS_UNREAD
+  };
+}
+
+async function getReadLaterBookmarkNodes() {
+  const folder = await ensureReadLaterBookmarkFolder();
+  const children = await bookmarksGetChildren(folder.id);
+  return children.filter((node) => !!node.url && isSupportedScheme(node.url));
+}
+
+async function syncLocalReadLatersToBookmarks() {
+  const result = await _storage.get([READ_LATERS_NAME]);
+  const localReadLaters = result[READ_LATERS_NAME];
+  if (!Array.isArray(localReadLaters) || localReadLaters.length === 0) {
+    return;
+  }
+
+  const unreadItems = localReadLaters.filter((item) => item && item.url && item.status !== READ_STATUS_READED);
+  for (let i = 0; i < unreadItems.length; ++i) {
+    await upsertReadLaterItem(unreadItems[i]);
+  }
+  await _storage.remove(READ_LATERS_NAME);
+}
+
+async function replaceReadLaterBookmarks(items) {
+  const folder = await ensureReadLaterBookmarkFolder();
+  const children = await bookmarksGetChildren(folder.id);
+  for (let i = 0; i < children.length; ++i) {
+    if (children[i].url) {
+      await bookmarksRemove(children[i].id);
+    }
+  }
+
+  if (Array.isArray(items)) {
+    for (let i = 0; i < items.length; ++i) {
+      const item = items[i];
+      if (item && item.url && item.status !== READ_STATUS_READED) {
+        await bookmarksCreate({
+          parentId: folder.id,
+          title: encodeReadLaterBookmarkTitle(item),
+          url: item.url
+        });
+      }
+    }
+  }
+}
+
+async function upsertReadLaterItem(item) {
+  if (!item || !item.url || !isSupportedScheme(item.url)) {
+    return null;
+  }
+
+  const folder = await ensureReadLaterBookmarkFolder();
+  const children = await getReadLaterBookmarkNodes();
+  const itemKey = getKey(item.url);
+  const matchedNode = children.find((node) => getKey(node.url) === itemKey);
+  const title = encodeReadLaterBookmarkTitle(item);
+
+  if (matchedNode) {
+    await bookmarksUpdate(matchedNode.id, {
+      title,
+      url: item.url
+    });
+    return matchedNode.id;
+  }
+
+  const bookmark = await bookmarksCreate({
+    parentId: folder.id,
+    title,
+    url: item.url
+  });
+  return bookmark.id;
+}
+
+export async function getReadLaterItems() {
+  await syncLocalReadLatersToBookmarks();
+  const nodes = await getReadLaterBookmarkNodes();
+  return nodes.map(bookmarkNodeToReadLaterItem);
+}
+
+export async function getReadLaterItemByKey(pageKey) {
+  const items = await getReadLaterItems();
+  return items.find((item) => item.key === pageKey) || null;
+}
+
+export async function addReadLaterByTab(tab) {
+  const key = getKey(tab.url);
+  const items = await getReadLaterItems();
+  const exists = items.find((item) => item.key === key);
+  if (exists) {
+    return {
+      status: false,
+      message: getMessageForLocales("popup_page_message_duplicate_readlaters")
+    };
+  }
+
+  const item = {
+    key,
+    url: tab.url,
+    title: tab.title,
+    createDateTime: Date.now(),
+    status: READ_STATUS_UNREAD
+  };
+  await upsertReadLaterItem(item);
+  return {
+    status: true,
+    message: items.length === 0
+      ? getMessageForLocales("popup_page_message_readlaters_firsttime")
+      : getMessageForLocales("popup_page_message_readlaters_added")
+  };
+}
+
+export async function removeReadLaterByKey(pageKey) {
+  const nodes = await getReadLaterBookmarkNodes();
+  const matchedNodes = nodes.filter((node) => getKey(node.url) === pageKey);
+  for (let i = 0; i < matchedNodes.length; ++i) {
+    await bookmarksRemove(matchedNodes[i].id);
+  }
+  return matchedNodes.length > 0;
+}
+
+export async function updateReadLaterPosition(pageKey, position) {
+  const item = await getReadLaterItemByKey(pageKey);
+  if (!item) {
+    return false;
+  }
+
+  item.position = position;
+  await upsertReadLaterItem(item);
+  return true;
+}
+
+export async function clearReadLaters() {
+  await replaceReadLaterBookmarks([]);
+}
 
 function keyChainSplit(keyChain) {
   return keyChain.split(KEYCHAIN_SEPARATOR);
@@ -237,6 +467,12 @@ export function removeStorageJsonData(keyChain, callback) {
   const keyArray = keyChainSplit(keyChain);
   if (keyArray) {
     const key0 = keyArray[0];
+    if (key0 === READ_LATERS_NAME) {
+      clearReadLaters().then(() => {
+        if (callback) { callback(); }
+      });
+      return;
+    }
     if (keyArray.length == 1) {
       _storage.remove(key0, () => {
         if (callback) { callback(); }
@@ -284,13 +520,18 @@ export function removeStorageJsonData(keyChain, callback) {
 // context: pass the params;
 export async function getStorageJsonData(keyChain, callback, context) {
   if (!keyChain) {
-    _storage.get(null, (result) => {
-      if (callback) { callback(result, context); }
-    });
+    const result = await _storage.get(null);
+    result[READ_LATERS_NAME] = await getReadLaterItems();
+    if (callback) { callback(result, context); }
   } else {
     const keyArray = keyChainSplit(keyChain);
     if (keyArray) {
       const key0 = keyArray[0];
+      if (key0 === READ_LATERS_NAME) {
+        const result = { [READ_LATERS_NAME]: await getReadLaterItems() };
+        if (callback) { callback(result, context); }
+        return;
+      }
       await _storage.get([key0], (result) => {
         if (keyArray.length == 1) {
           if (callback) { callback(result, context); }
@@ -334,7 +575,7 @@ export async function mergeStorageJsonData(data, callback) {
     var newAllRecords = data[ALL_RECORDS_NAME];
     var newReadLaters = data[READ_LATERS_NAME];
     var newNotes = data[NOTES_NAME];
-    _storage.get(null).then((result) => {
+    _storage.get(null).then(async (result) => {
       // merge all records.
       if (newAllRecords) {
         if(!result[ALL_RECORDS_NAME]) {
@@ -370,15 +611,21 @@ export async function mergeStorageJsonData(data, callback) {
       }
       // merge readLaters.
       if (newReadLaters) {
-        if(!result[READ_LATERS_NAME]) {
-          result[READ_LATERS_NAME] = [];
-        }
+        const oldReadLaters = await getReadLaterItems();
+        const mergedReadLaters = [...oldReadLaters];
         const length = newReadLaters.length;
         for (var i = 0; i < length; ++i) {
           var item = newReadLaters[i];
-          result[READ_LATERS_NAME].push(item);
-          ++counterReadLatersMergeItems;
+          if (item && item.url) {
+            const itemKey = getKey(item.url);
+            const exists = mergedReadLaters.find((oldItem) => oldItem.key === itemKey);
+            if (!exists) {
+              mergedReadLaters.push(item);
+              ++counterReadLatersMergeItems;
+            }
+          }
         }
+        await replaceReadLaterBookmarks(mergedReadLaters);
       }
       // merge notes.
       if(newNotes) {
@@ -424,6 +671,7 @@ export async function mergeStorageJsonData(data, callback) {
         }
       }
 
+      delete result[READ_LATERS_NAME];
       _storage.set(result).then(() => {
         if(callback) {
           callback({
@@ -459,8 +707,12 @@ export async function replaceStorageJsonData(data, callback) {
   }
   try {
     var startDateTime = new Date();
-    _storage.get(null).then((result) => {
-      _storage.set(data).then(() => {
+    _storage.get(null).then(async (result) => {
+      const nextStorageData = { ...data };
+      const nextReadLaters = nextStorageData[READ_LATERS_NAME];
+      delete nextStorageData[READ_LATERS_NAME];
+      await replaceReadLaterBookmarks(nextReadLaters || []);
+      _storage.set(nextStorageData).then(() => {
         if(callback) {
           callback({
             "status": true,
@@ -482,36 +734,32 @@ export async function replaceStorageJsonData(data, callback) {
 }
 
 export function clearAllStorage(callback) {
-  _storage.clear(() => {
+  _storage.clear(async () => {
+    await clearReadLaters();
     if (callback) { callback() }
   });
 }
 
 export async function updateBudgeText() {
-  const key = READ_LATERS_NAME;
+  const list = await getReadLaterItems();
   let unreadCount = 0;
   let badgeText = "";
-  _storage.get(key, (queryValue) => {
-    const list = queryValue[key];
-    if (list) {
-      for (let i = 0; i < list.length; ++i) {
-        if (!list[i].status || list[i].status == READ_STATUS_UNREAD) {
-          ++unreadCount;
-        }
-      }
+  for (let i = 0; i < list.length; ++i) {
+    if (!list[i].status || list[i].status == READ_STATUS_UNREAD) {
+      ++unreadCount;
     }
-    if (unreadCount && unreadCount > 0) {
-      badgeText = unreadCount.toString();
-    }
-    chrome.action.setBadgeText({
-      text: badgeText
-    });
-    chrome.action.setBadgeTextColor({
-      color: "#6c5004"
-    });
-    chrome.action.setBadgeBackgroundColor({
-      color: "#ffe803"
-    });
+  }
+  if (unreadCount && unreadCount > 0) {
+    badgeText = unreadCount.toString();
+  }
+  chrome.action.setBadgeText({
+    text: badgeText
+  });
+  chrome.action.setBadgeTextColor({
+    color: "#6c5004"
+  });
+  chrome.action.setBadgeBackgroundColor({
+    color: "#ffe803"
   });
 }
 
@@ -659,7 +907,7 @@ const configs = (function () {
 
 // Initialize the configuration object globally
 configs.init({
-  IsAutoRecordedEnabled: true
+  IsAutoRecordedEnabled: false
 });
 
 export { configs };

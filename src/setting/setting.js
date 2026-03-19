@@ -1,31 +1,22 @@
 import * as easyReadTools from '../scripts/easyReadTools.js';
 
 const btnDownloadAllRecordsAsJson = document.getElementById("btnDownloadAllRecordsAsJson");
-btnDownloadAllRecordsAsJson.addEventListener('click', async () => {
-  easyReadTools.getStorageJsonData(easyReadTools.keyChainGenerate([easyReadTools.ALL_RECORDS_NAME]), (result) => {
-    easyReadTools.exportToJsonFile(result, "EasyRead-allRecord-v" + easyReadTools.getNowDateTimeString() + ".json");
-  });
-});
+btnDownloadAllRecordsAsJson.disabled = true;
 
 const btnRemoveAllRecords = document.getElementById("btnRemoveAllRecords");
-btnRemoveAllRecords.addEventListener('click', async () => {
-  easyReadTools.removeStorageJsonData(easyReadTools.keyChainGenerate([easyReadTools.ALL_RECORDS_NAME]), ()=>{
-    document.getElementById("output").innerHTML = easyReadTools.getMessageForLocales("setting_page_allRecordsRemoved");
-  });
-});
+btnRemoveAllRecords.disabled = true;
 
 const btnDownloadReadLatersAsJson = document.getElementById("btnDownloadReadLatersAsJson");
 btnDownloadReadLatersAsJson.addEventListener('click', async () => {
-  easyReadTools.getStorageJsonData(easyReadTools.keyChainGenerate([easyReadTools.READ_LATERS_NAME]), (result) => {
-    easyReadTools.exportToJsonFile(result, "EasyRead-readLaters-v" + easyReadTools.getNowDateTimeString() + ".json");
-  });
+  const readLaters = await easyReadTools.getReadLaterItems();
+  easyReadTools.exportToJsonFile({ [easyReadTools.READ_LATERS_NAME]: readLaters }, "EasyRead-readLaters-v" + easyReadTools.getNowDateTimeString() + ".json");
 });
 
 const btnRemoveReadLaters = document.getElementById("btnRemoveReadLaters");
 btnRemoveReadLaters.addEventListener('click', async () => {
-  easyReadTools.removeStorageJsonData(easyReadTools.keyChainGenerate([easyReadTools.READ_LATERS_NAME]), ()=>{
-    document.getElementById("output").innerHTML = easyReadTools.getMessageForLocales("setting_page_readLatersRemoved");
-  });
+  await easyReadTools.clearReadLaters();
+  await easyReadTools.updateBudgeText();
+  document.getElementById("output").innerHTML = easyReadTools.getMessageForLocales("setting_page_readLatersRemoved");
 });
 
 const btnDownloadNotesAsJson = document.getElementById("btnDownloadNotesAsJson");

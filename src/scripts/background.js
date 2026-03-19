@@ -20,7 +20,6 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo && changeInfo.status === 'complete') {
     if (easyReadTools.isSupportedScheme(tab.url)) {
-      // Known bug: When clicking on an anchor, it may result in duplicate visit count records.
       autoRecordCurrentPage(tab);
       if (!easyReadTools.hasAnchor(tab.url)) {
         setTabScroll(tab);
@@ -37,74 +36,10 @@ chrome.runtime.onInstalled.addListener((details) => {
   installContextMenus();
 });
 
-function updateStorageCallback_AllRecordsURLDateTimes(queryValue, context) {
-  let result = { status: easyReadTools.UPDATE_STATUS_NO, value: null, message: "" };
-  let newValue = {};
-  // queryValue == {} or {thePageKey : it's value}
-  // console.log(queryValue);
-  let oldValue = queryValue[context.key];
-  if (oldValue) {
-    const datetimes = queryValue[context.key]["datetimes"];
-    if (datetimes && datetimes.length > 0 && easyReadTools.isByHuman(datetimes)) {
-      // newValue = { title: context.tab.title, url: context.tab.url, datetimes: [...datetimes, Date.now()] };
-      oldValue["datetimes"] = [...datetimes, Date.now()];
-      result.value = oldValue;
-      result.status = easyReadTools.UPDATE_STATUS_YES;
-    } else {
-      result.status = easyReadTools.UPDATE_STATUS_NO;
-      result.message = "No update reason: The last datetime is too closely.";
-    }
-  } else {
-    // create new
-    newValue = { title: context.tab.title, url: context.tab.url, datetimes: [Date.now()] };
-    result.value = newValue;
-    result.status = easyReadTools.UPDATE_STATUS_YES;
-  }
-  return result;
-}
-
 function autoRecordCurrentPage(tab) {
-  const pageKey = easyReadTools.getKey(tab.url);
-  if (easyReadTools.isSupportedScheme(tab.url)) {
-    const keyChain = easyReadTools.keyChainGenerate([easyReadTools.ALL_RECORDS_NAME, pageKey]);
-    easyReadTools.updateStorageJsonData(keyChain, updateStorageCallback_AllRecordsURLDateTimes, {
-      key: pageKey,
-      tab: tab
-    });
+  if (!easyReadTools.configs.getConfigs().IsAutoRecordedEnabled) {
+    return;
   }
-}
-
-function updateStorageCallback_ReadLatersPosition(queryValue, context) {
-  let result = { status: easyReadTools.UPDATE_STATUS_NO, value: null, message: "" };
-  // queryValue == {} or {thePageKey : it's value}
-  // console.log("updateStorageCallback_ReadLatersPosition");
-  // console.log(queryValue);
-  let oldValue = queryValue[context.key];
-  if (oldValue && oldValue.length > 0) {
-    for (let i = 0; i < oldValue.length; ++i) {
-      if (oldValue[i].key === context.pageKey) {
-        oldValue[i]["position"] = context.position;
-        result.value = oldValue;
-        result.status = easyReadTools.UPDATE_STATUS_YES;
-        result.message = "position is updated";
-      }
-    }
-  }
-  return result;
-}
-
-function updateStorageCallback_AllRecordsPosition(queryValue, context) {
-  let result = { status: easyReadTools.UPDATE_STATUS_NO, value: null, message: "" };
-  // queryValue == {} or {thePageKey : it's value}
-  // console.log(queryValue);
-  let oldValue = queryValue[context.key];
-  if (oldValue) {
-    oldValue["position"] = context.position;
-    result.value = oldValue;
-    result.status = easyReadTools.UPDATE_STATUS_YES;
-    result.message = "position is updated";
-  }
-  return result;
 }
 
 // add a Listener to add
@@ -114,24 +49,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (tab) {
     const pageKey = easyReadTools.getKey(tab.url);
     if (message && message.position) {
-      // update readLaters's position.
       if (easyReadTools.isSupportedScheme(tab.url)) {
-        // console.log("easyReadTools.updateStorageJsonData(keyChainReadLaters")
-        const keyChainReadLaters = easyReadTools.keyChainGenerate([easyReadTools.READ_LATERS_NAME]);
-        easyReadTools.updateStorageJsonData(keyChainReadLaters, updateStorageCallback_ReadLatersPosition, {
-          key: easyReadTools.READ_LATERS_NAME,
-          tab: tab,
-          pageKey: pageKey,
-          position: message.position
-        });
-
-        // update autoRecord's position.
-        const keyChainAllRecords = easyReadTools.keyChainGenerate([easyReadTools.ALL_RECORDS_NAME, pageKey]);
-        easyReadTools.updateStorageJsonData(keyChainAllRecords, updateStorageCallback_AllRecordsPosition, {
-          key: pageKey,
-          tab: tab,
-          position: message.position
-        });
+        easyReadTools.updateReadLaterPosition(pageKey, message.position);
       }
     }
     if (sendResponse) {
@@ -145,26 +64,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 async function setTabScroll(tab) {
   try {
-    // console.log("query the tab's position and send message to content.js to set it.");
     if (tab) {
       const pageKey = easyReadTools.getKey(tab.url);
-      const keyChainAllRecords = easyReadTools.keyChainGenerate([easyReadTools.ALL_RECORDS_NAME, pageKey]);
-      await easyReadTools.getStorageJsonData(keyChainAllRecords, async (queryValue, context) => {
-        let dataValue = queryValue[pageKey];
-        if (dataValue && dataValue.position) {
-          let msg = {
-            "command": "setScroll",
-            "position": dataValue.position
-          };
-          // console.log("Relocate the page at the position: ");
-          try {
-            chrome
-            await chrome.tabs.sendMessage(tab.id, msg);
-          } catch (e) {
-            console.log(e);
-          }
+      const readLaterItem = await easyReadTools.getReadLaterItemByKey(pageKey);
+      if (readLaterItem && readLaterItem.position) {
+        let msg = {
+          "command": "setScroll",
+          "position": readLaterItem.position
+        };
+        try {
+          await chrome.tabs.sendMessage(tab.id, msg);
+        } catch (e) {
+          console.log(e);
         }
-      });
+      }
     }
   }
   catch (e) {
@@ -205,72 +118,10 @@ async function addReadLater() {
   if (tabs && tabs.length > 0) {
     const tab = tabs[0];
     if (easyReadTools.isSupportedScheme(tab.url)) {
-      easyReadTools.updateStorageJsonData(
-        easyReadTools.keyChainGenerate([easyReadTools.READ_LATERS_NAME]),
-        updateStorageCallback_ReadLaterAdd,
-        {
-          key: easyReadTools.READ_LATERS_NAME,
-          tab: tab
-        });
+      await easyReadTools.addReadLaterByTab(tab);
+      easyReadTools.updateBudgeText();
     };
   }
-}
-
-// !!!IMPORTMENT!!! -- DON'T CHANGE THE CODE.
-// It's copied from popup.js, it shouldn't be changed from the source code, MUST keep sync to popup.js updateStorageCallback_ReadLaterAdd function.
-function updateStorageCallback_ReadLaterAdd(queryValue, context) {
-  var result = { status: easyReadTools.UPDATE_STATUS_NO, value: null, message: "", callback_onUpdated: addReadLatersStorageUpdated };
-  var newValue = {};
-  // queryValue == {} or {context.key: it's value}
-  const oldValue = queryValue[context.key];
-  const key = easyReadTools.getKey(context.tab.url);
-
-  // const posision: if we want to get the page's postion, we have to try read from allrecords.
-  // here no implement.
-
-  if (!oldValue) {
-    // not exists "readLaters json object", create new one to init.
-    newValue = new Array();
-    newValue.push({ key: key, url: context.tab.url, title: context.tab.title, createDateTime: Date.now(), status: easyReadTools.READ_STATUS_UNREAD });
-    result.value = newValue;
-    result.status = easyReadTools.UPDATE_STATUS_YES;
-    showMessages(easyReadTools.getMessageForLocales("popup_page_message_readlaters_firsttime"));
-  } else {
-    // exists "readLaters json object"
-
-    // the url is in the read later list.
-    // assert the oldValue is Array.
-
-    let isFound = false;
-    for (let i = 0; i < oldValue.length; ++i) {
-      if (key === oldValue[i].key && oldValue[i].status === easyReadTools.READ_STATUS_UNREAD) {
-        const msg = easyReadTools.getMessageForLocales("popup_page_message_duplicate_readlaters")
-        result.message = msg;
-        isFound = true;
-        showMessages(msg);
-      }
-    }
-
-    if (!isFound) {
-      result.value = [...oldValue, { key: key, url: context.tab.url, title: context.tab.title, createDateTime: Date.now(), status: easyReadTools.READ_STATUS_UNREAD }];
-      result.status = easyReadTools.UPDATE_STATUS_YES;
-      const msg = easyReadTools.getMessageForLocales("popup_page_message_readlaters_added");
-      result.message = msg;
-      showMessages(msg);
-    }
-  }
-  return result;
-}
-
-function addReadLatersStorageUpdated(updateStatus, updateData) {
-  if (updateStatus) {
-    easyReadTools.updateBudgeText();
-  }
-}
-
-/* showMessages to notify users */
-function showMessages(message) {
-  console.log("background.js: " + message);
 }
 
 function updateStorageCallback_addNotes(queryValue, context) {

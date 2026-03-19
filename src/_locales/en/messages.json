@@ -12,7 +12,7 @@
         "description": "The popup page's title."
     },
     "popup_page_top_menu_bar_all_records_title": {
-        "message": "All Records",
+        "message": "Reading History Disabled",
         "description": "The top menu bar."
     },
     "popup_page_top_menu_bar_setting_title": {
@@ -104,7 +104,7 @@
         "description": "The all records display list."
     },
     "allrecords_page_notice": {
-        "message": "This is all your readed history:",
+        "message": "Reading history has been disabled.",
         "description": "Notice the user what's next."
     },
     "setting_page_title": {
@@ -116,15 +116,15 @@
         "description": "Notice the user what's next."
     },
     "setting_page_notice_allRecords": {
-        "message": "It's only about all records, they are record by EasyRead.",
+        "message": "Reading history has been disabled.",
         "description": "The notice message."
     },
     "setting_page_btnDownloadAllRecordsAsJson": {
-        "message": "Download All Records",
+        "message": "Reading History Disabled",
         "description": "The button text."
     },
     "setting_page_btnRemoveAllRecords": {
-        "message": "Remove All Records",
+        "message": "Reading History Disabled",
         "description": "The button text."
     },
     "setting_page_allRecordsRemoved": {
