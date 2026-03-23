@@ -211,7 +211,25 @@ function decodeReadLaterBookmarkTitle(title, fallbackTitle, dateAdded) {
 async function ensureReadLaterBookmarkFolder() {
   const tree = await bookmarksGetTree();
   const rootChildren = tree && tree[0] && tree[0].children ? tree[0].children : [];
-  const otherBookmarksFolder = rootChildren.find((node) => node.id === READ_LATER_BOOKMARK_PARENT_ID) || rootChildren[0];
+  
+  // 检测浏览器类型
+  const isEdge = /Edg/.test(navigator.userAgent);
+  
+  // 根据浏览器类型和语言环境选择不同的父文件夹
+  let otherBookmarksFolder;
+  if (isEdge) {
+    // Edge浏览器：查找"Other favorites"或"其他收藏夹"文件夹
+    otherBookmarksFolder = rootChildren.find((node) => 
+      node.title === "Other favorites" || node.title === "其他收藏夹"
+    ) || rootChildren[0];
+  } else {
+    // Chrome浏览器：查找"Other bookmarks"或"其他书签"文件夹
+    otherBookmarksFolder = rootChildren.find((node) => 
+      node.title === "Other bookmarks" || node.title === "其他书签"
+    ) || rootChildren.find((node) => node.id === READ_LATER_BOOKMARK_PARENT_ID) || 
+      rootChildren[0];
+  }
+  
   const otherChildren = otherBookmarksFolder && otherBookmarksFolder.children
     ? otherBookmarksFolder.children
     : await bookmarksGetChildren(otherBookmarksFolder.id);
