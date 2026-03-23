@@ -220,7 +220,7 @@ async function ensureReadLaterBookmarkFolder() {
   if (isEdge) {
     // Edge浏览器：查找"Other favorites"或"其他收藏夹"文件夹
     otherBookmarksFolder = rootChildren.find((node) => 
-      node.title === "Other favorites" || node.title === "其他收藏夹"
+      node.title === "Other Favorites" || node.title === "其他收藏夹"
     ) || rootChildren[0];
   } else {
     // Chrome浏览器：查找"Other bookmarks"或"其他书签"文件夹
