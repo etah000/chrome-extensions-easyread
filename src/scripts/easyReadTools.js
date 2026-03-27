@@ -163,6 +163,10 @@ function bookmarksRemove(id) {
   return chrome.bookmarks.remove(id);
 }
 
+function bookmarksRemoveTree(id) {
+  return chrome.bookmarks.removeTree(id);
+}
+
 function encodeReadLaterBookmarkTitle(item) {
   const metadata = {
     title: item.title || item.url || "",
@@ -208,28 +212,51 @@ function decodeReadLaterBookmarkTitle(title, fallbackTitle, dateAdded) {
   }
 }
 
+async function findOtherBookmarksFolder(rootChildren) {
+  const localizedTitles = new Set([
+    "Other bookmarks",
+    "Other favorites",
+    "其他书签",
+    "其他收藏夹"
+  ]);
+
+  return rootChildren.find((node) => node.id === READ_LATER_BOOKMARK_PARENT_ID) ||
+    rootChildren.find((node) => localizedTitles.has(node.title)) ||
+    rootChildren.find((node) => !node.url && node.id !== "1" && node.title !== "Bookmarks bar" && node.title !== "书签栏" && node.title !== "收藏夹栏") ||
+    null;
+}
+
+async function cleanupDuplicateReadLaterFolders(rootChildren, targetParentId, targetFolderId) {
+  const duplicateFolders = rootChildren
+    .flatMap((node) => (node.children || []).map((child) => ({ parentId: node.id, child })))
+    .filter(({ parentId, child }) =>
+      parentId !== targetParentId &&
+      !child.url &&
+      child.title === READ_LATER_BOOKMARK_FOLDER_NAME
+    );
+
+  for (let i = 0; i < duplicateFolders.length; ++i) {
+    const duplicateFolder = duplicateFolders[i].child;
+    const children = await bookmarksGetChildren(duplicateFolder.id);
+    for (let j = 0; j < children.length; ++j) {
+      const child = children[j];
+      if (child.url && isSupportedScheme(child.url)) {
+        await upsertReadLaterItemToFolder(bookmarkNodeToReadLaterItem(child), targetFolderId);
+      }
+    }
+    await bookmarksRemoveTree(duplicateFolder.id);
+  }
+}
+
 async function ensureReadLaterBookmarkFolder() {
   const tree = await bookmarksGetTree();
   const rootChildren = tree && tree[0] && tree[0].children ? tree[0].children : [];
-  
-  // 检测浏览器类型
-  const isEdge = /Edg/.test(navigator.userAgent);
-  
-  // 根据浏览器类型和语言环境选择不同的父文件夹
-  let otherBookmarksFolder;
-  if (isEdge) {
-    // Edge浏览器：查找"Other favorites"或"其他收藏夹"文件夹
-    otherBookmarksFolder = rootChildren.find((node) => 
-      node.title === "Other Favorites" || node.title === "其他收藏夹"
-    ) || rootChildren[0];
-  } else {
-    // Chrome浏览器：查找"Other bookmarks"或"其他书签"文件夹
-    otherBookmarksFolder = rootChildren.find((node) => 
-      node.title === "Other bookmarks" || node.title === "其他书签"
-    ) || rootChildren.find((node) => node.id === READ_LATER_BOOKMARK_PARENT_ID) || 
-      rootChildren[0];
+  const otherBookmarksFolder = await findOtherBookmarksFolder(rootChildren);
+
+  if (!otherBookmarksFolder) {
+    throw new Error("EasyReadSync: unable to locate the browser's Other bookmarks folder.");
   }
-  
+
   const otherChildren = otherBookmarksFolder && otherBookmarksFolder.children
     ? otherBookmarksFolder.children
     : await bookmarksGetChildren(otherBookmarksFolder.id);
@@ -240,6 +267,7 @@ async function ensureReadLaterBookmarkFolder() {
       title: READ_LATER_BOOKMARK_FOLDER_NAME
     });
   }
+  await cleanupDuplicateReadLaterFolders(rootChildren, otherBookmarksFolder.id, folder.id);
   return folder;
 }
 
@@ -299,15 +327,14 @@ async function replaceReadLaterBookmarks(items) {
   }
 }
 
-async function upsertReadLaterItem(item) {
+async function upsertReadLaterItemToFolder(item, folderId) {
   if (!item || !item.url || !isSupportedScheme(item.url)) {
     return null;
   }
 
-  const folder = await ensureReadLaterBookmarkFolder();
-  const children = await getReadLaterBookmarkNodes();
+  const children = await bookmarksGetChildren(folderId);
   const itemKey = getKey(item.url);
-  const matchedNode = children.find((node) => getKey(node.url) === itemKey);
+  const matchedNode = children.find((node) => node.url && getKey(node.url) === itemKey);
   const title = encodeReadLaterBookmarkTitle(item);
 
   if (matchedNode) {
@@ -319,11 +346,16 @@ async function upsertReadLaterItem(item) {
   }
 
   const bookmark = await bookmarksCreate({
-    parentId: folder.id,
+    parentId: folderId,
     title,
     url: item.url
   });
   return bookmark.id;
+}
+
+async function upsertReadLaterItem(item) {
+  const folder = await ensureReadLaterBookmarkFolder();
+  return upsertReadLaterItemToFolder(item, folder.id);
 }
 
 export async function getReadLaterItems() {
